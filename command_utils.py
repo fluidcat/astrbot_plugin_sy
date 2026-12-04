@@ -184,7 +184,7 @@ class ParameterValidator:
     HOLIDAY_TYPES = ["workday", "holiday"]
     
     @staticmethod
-    def validate_and_adjust_parameters(week: str = None, repeat: str = None, holiday_type: str = None) -> Tuple[bool, str, Optional[str], Optional[str], Optional[str]]:
+    def validate_and_adjust_parameters(week: Optional[str] = None, repeat: Optional[str] = None, holiday_type: Optional[str] = None) -> Tuple[bool, str, Optional[str], Optional[str], Optional[str]]:
         """
         验证并调整参数，处理参数错位的情况
         
@@ -236,7 +236,7 @@ class DateTimeProcessor:
     """日期时间处理工具类"""
     
     @staticmethod
-    def adjust_datetime_for_week(dt: datetime.datetime, week: str = None) -> datetime.datetime:
+    def adjust_datetime_for_week(dt: datetime.datetime, week: Optional[str] = None) -> datetime.datetime:
         """
         根据指定星期调整日期时间
         
@@ -257,7 +257,7 @@ class DateTimeProcessor:
         return dt
     
     @staticmethod
-    def build_final_repeat(repeat: str = None, holiday_type: str = None) -> str:
+    def build_final_repeat(repeat: Optional[str] = None, holiday_type: Optional[str] = None) -> str:
         """
         构建最终的重复类型字符串
         
@@ -278,7 +278,7 @@ class RepeatDescriptionGenerator:
     """重复类型描述生成器"""
     
     @staticmethod
-    def generate_repeat_description(repeat: str = None, holiday_type: str = None) -> str:
+    def generate_repeat_description(repeat: Optional[str] = None, holiday_type: Optional[str] = None) -> str:
         """
         根据重复类型和节假日类型生成文本说明
         
@@ -321,36 +321,46 @@ class ItemBuilder:
     """数据项构建器"""
     
     @staticmethod
-    def build_reminder_item(text: str, dt: datetime.datetime, creator_id: str, creator_name: str, 
-                          final_repeat: str) -> Dict[str, Any]:
+    def build_reminder_item(text: str, dt: datetime.datetime, creator_id: str, creator_name: Optional[str],
+                          final_repeat: str, target_user_id: Optional[str] = None,
+                          at_all: bool = False) -> Dict[str, Any]:
         """构建提醒数据项"""
-        return {
+        actual_creator_id = target_user_id if target_user_id else creator_id
+        item = {
             "text": text,
             "datetime": dt.strftime("%Y-%m-%d %H:%M"),
-            "user_name": creator_name or creator_id,  # 优先使用昵称，回退到ID
+            "user_name": creator_name or creator_id,
             "repeat": final_repeat,
-            "creator_id": creator_id,
+            "creator_id": actual_creator_id,
             "creator_name": creator_name,
             "is_task": False
         }
+        if at_all:
+            item["at_all"] = True
+        return item
     
     @staticmethod
-    def build_task_item(text: str, dt: datetime.datetime, creator_id: str, creator_name: str, 
-                       final_repeat: str) -> Dict[str, Any]:
+    def build_task_item(text: str, dt: datetime.datetime, creator_id: str, creator_name: Optional[str],
+                       final_repeat: str, target_user_id: Optional[str] = None,
+                       at_all: bool = False) -> Dict[str, Any]:
         """构建任务数据项"""
-        return {
+        actual_creator_id = target_user_id if target_user_id else creator_id
+        item = {
             "text": text,
             "datetime": dt.strftime("%Y-%m-%d %H:%M"),
-            "user_name": creator_name or creator_id,  # 优先使用昵称，回退到ID
+            "user_name": creator_name or creator_id,
             "repeat": final_repeat,
-            "creator_id": creator_id,
+            "creator_id": actual_creator_id,
             "creator_name": creator_name,
             "is_task": True
         }
+        if at_all:
+            item["at_all"] = True
+        return item
     
     @staticmethod
     def build_command_task_item(clean_display_command: str, commands: List[str], dt: datetime.datetime, 
-                               creator_id: str, creator_name: str, final_repeat: str, 
+                               creator_id: str, creator_name: Optional[str], final_repeat: str,
                                custom_identifier: Optional[dict] = None) -> Dict[str, Any]:
         """构建指令任务数据项"""
         return {
@@ -394,7 +404,7 @@ class SessionHelper:
         return creator_id, raw_msg_origin, msg_origin
     
     @staticmethod
-    def _get_session_id_with_isolation(msg_origin: str, creator_id: str = None) -> str:
+    def _get_session_id_with_isolation(msg_origin: str, creator_id: Optional[str] = None) -> str:
         """
         根据会话隔离设置，获取正确的会话ID
         
@@ -446,6 +456,44 @@ class SessionHelper:
         return creator_id, creator_name
     
     @staticmethod
+    async def find_user_id_by_name(bot, event: AstrMessageEvent, user_name: str) -> Optional[str]:
+        """
+        根据用户名查找用户ID（仅在群聊中有效）
+        
+        Args:
+            bot: bot实例
+            event: 消息事件
+            user_name: 要查找的用户名
+            
+        Returns:
+            Optional[str]: 找到的用户ID，如果未找到则返回None
+        """
+        # 只在群聊中进行查找
+        if event.is_private_chat():
+            return None
+            
+        try:
+            group_id = int(event.get_group_id())
+            # 获取群成员列表
+            members = await bot.get_group_member_list(group_id=group_id)
+            
+            # 遍历成员列表，查找匹配的用户名
+            for member in members:
+                if member.get("user_id"):
+                    # 检查昵称或群名片是否匹配
+                    nickname = member.get("nickname", "")
+                    card = member.get("card", "")
+                    
+                    # 优先匹配群名片，其次匹配昵称
+                    if (card and card == user_name) or (nickname and nickname == user_name):
+                        return str(member["user_id"])
+                        
+        except Exception as e:
+            logger.warning(f"查找用户ID失败: {e}")
+            
+        return None
+    
+    @staticmethod
     def build_remote_session_id(event: AstrMessageEvent, group_id: str, unique_session: bool) -> str:
         """
         构建远程群聊的会话ID
@@ -460,30 +508,30 @@ class SessionHelper:
         """
         creator_id = event.get_sender_id()
         
-        # 获取平台类型（兼容v3/v4）
+        # 获取平台ID（兼容v3/v4）
         try:
-            # 优先使用事件对象的方法
-            platform_name = event.get_platform_name() if hasattr(event, 'get_platform_name') else 'unknown'
-            if platform_name == 'unknown':
+            # 优先使用事件对象的方法获取平台ID
+            platform_id = event.get_platform_id() if hasattr(event, 'get_platform_id') else 'unknown'
+            if platform_id == 'unknown':
                 # 如果失败，尝试从origin解析
-                from .utils import get_platform_type_from_origin
-                platform_name = get_platform_type_from_origin(event.unified_msg_origin)
+                from .utils import get_platform_id_from_origin
+                platform_id = get_platform_id_from_origin(event.unified_msg_origin)
         except:
-            platform_name = 'unknown'
+            platform_id = 'unknown'
         
         if unique_session:
             # 使用会话隔离
-            return f"{platform_name}:GroupMessage:{group_id}_{creator_id}"
+            return f"{platform_id}:GroupMessage:{group_id}_{creator_id}"
         else:
-            return f"{platform_name}:GroupMessage:{group_id}"
+            return f"{platform_id}:GroupMessage:{group_id}"
 
 
 class ResultFormatter:
     """结果格式化工具类"""
     
     @staticmethod
-    def format_success_message(item_type: str, text: str, dt: datetime.datetime, 
-                             start_str: str, repeat_str: str, group_id: str = None) -> str:
+    def format_success_message(item_type: str, text: str, dt: datetime.datetime,
+                             start_str: str, repeat_str: str, group_id: Optional[str] = None) -> str:
         """
         格式化成功消息
         
@@ -507,7 +555,7 @@ class ResultFormatter:
             return f"已{location_str}设置{item_type}:\n内容: {text}\n时间: {dt.strftime('%Y-%m-%d %H:%M')}\n{start_str}{repeat_str}\n\n使用 /rmd ls 查看所有提醒和任务"
     
     @staticmethod
-    def get_week_start_description(dt: datetime.datetime, week: str = None) -> str:
+    def get_week_start_description(dt: datetime.datetime, week: Optional[str] = None) -> str:
         """
         获取星期开始描述
         
@@ -544,10 +592,11 @@ class UnifiedCommandProcessor:
         # 移除对tools的直接引用，避免循环依赖
         self.custom_command_prefix = star_instance.custom_command_prefix
     
-    async def process_add_item(self, event: AstrMessageEvent, item_type: str, content: str, 
-                              time_str: str, week: str = None, repeat: str = None, 
-                              holiday_type: str = None, group_id: str = None, 
-                              time_already_parsed: bool = False):
+    async def process_add_item(self, event: AstrMessageEvent, item_type: str, content: str,
+                              time_str: str, week: Optional[str] = None, repeat: Optional[str] = None,
+                              holiday_type: Optional[str] = None, group_id: Optional[str] = None,
+                              time_already_parsed: bool = False, user_name: Optional[str] = None,
+                              at_all: bool = False):
         """
         统一处理添加项目的逻辑
         
@@ -588,7 +637,7 @@ class UnifiedCommandProcessor:
                 return
 
             # 3. 处理特殊的指令任务逻辑
-            commands = None
+            commands: Optional[List[str]] = None
             custom_identifier = None
             clean_display_command = content
             
@@ -597,11 +646,15 @@ class UnifiedCommandProcessor:
                 display_command, commands, custom_identifier = CommandUtils.parse_multi_command(content)
                 
                 # 验证命令列表
-                is_valid, error_msg = CommandUtils.validate_commands(commands, self.custom_command_prefix)
-                if not is_valid:
-                    yield event.plain_result(f"指令格式错误：{error_msg}")
+                if commands:
+                    is_valid, error_msg = CommandUtils.validate_commands(commands, self.custom_command_prefix)
+                    if not is_valid:
+                        yield event.plain_result(f"指令格式错误：{error_msg}")
+                        return
+                else:
+                    yield event.plain_result("指令格式错误：未能解析出有效指令。")
                     return
-                
+
                 # 格式化显示命令
                 clean_display_command = CommandUtils.format_command_display(display_command, commands)
 
@@ -613,9 +666,32 @@ class UnifiedCommandProcessor:
                 msg_origin = SessionHelper.build_remote_session_id(event, group_id, self.unique_session)
             else:
                 # 本地操作
-                creator_id, raw_msg_origin, msg_origin = SessionHelper.get_session_info(
+                _creator_id, raw_msg_origin, msg_origin = SessionHelper.get_session_info(
                     event, self.unique_session
                 )
+                # 确保 creator_id 和 creator_name 是从 get_creator_info 获取的
+                creator_id = _creator_id
+
+            # 4.1. 在群聊中根据user_name查找目标用户ID（仅对提醒和任务生效）
+            target_user_id = None
+            if item_type in ['reminder', 'task'] and user_name and event.get_group_id():
+                try:
+                    bot = getattr(event, 'bot', None)
+                    if not bot:
+                        platform_id = event.unified_msg_origin.split(":")[0] if ":" in event.unified_msg_origin else None
+                        if platform_id:
+                            platform_inst = self.context.get_platform_inst(platform_id)
+                            if platform_inst and hasattr(platform_inst, 'bot'):
+                                bot = platform_inst.bot
+                    if bot:
+                        target_user_id = await SessionHelper.find_user_id_by_name(bot, event, user_name)
+                        if target_user_id:
+                            creator_name = user_name
+                            logger.info(f"找到目标用户: {user_name} -> {target_user_id}")
+                    else:
+                        logger.warning("无法获取bot实例，跳过目标用户查找")
+                except Exception as e:
+                    logger.warning(f"查找目标用户失败: {e}")
 
             # 5. 确保key存在
             actual_key = self.star.compatibility_handler.ensure_key_exists(msg_origin)
@@ -642,17 +718,22 @@ class UnifiedCommandProcessor:
 
             # 8. 构建数据项
             if item_type == 'command_task':
-                item = ItemBuilder.build_command_task_item(
-                    clean_display_command, commands, dt, creator_id, creator_name, 
-                    final_repeat, custom_identifier
-                )
+                if commands:
+                    item = ItemBuilder.build_command_task_item(
+                        clean_display_command, commands, dt, creator_id, creator_name,
+                        final_repeat, custom_identifier
+                    )
+                else:
+                    # This case should ideally not be reached if validation is correct
+                    yield event.plain_result("创建指令任务失败：无效的指令。")
+                    return
             elif item_type == 'task':
                 item = ItemBuilder.build_task_item(
-                    content, dt, creator_id, creator_name, final_repeat
+                    content, dt, creator_id, creator_name, final_repeat, target_user_id, at_all=at_all
                 )
             else:  # reminder
                 item = ItemBuilder.build_reminder_item(
-                    content, dt, creator_id, creator_name, final_repeat
+                    content, dt, creator_id, creator_name, final_repeat, target_user_id, at_all=at_all
                 )
 
             # 9. 保存数据
@@ -680,7 +761,10 @@ class UnifiedCommandProcessor:
             
             # 格式化成功消息
             if item_type == 'command_task':
-                command_desc = CommandUtils.get_command_description(commands)
+                if commands:
+                    command_desc = CommandUtils.get_command_description(commands)
+                else:
+                    command_desc = ""
                 success_msg = ResultFormatter.format_success_message(
                     type_name, command_desc, dt, start_str, repeat_str, group_id
                 )
@@ -693,4 +777,94 @@ class UnifiedCommandProcessor:
 
         except Exception as e:
             item_type_name = {'reminder': '提醒', 'task': '任务', 'command_task': '指令任务'}.get(item_type, '项目')
-            yield event.plain_result(f"设置{item_type_name}时出错：{str(e)}") 
+            yield event.plain_result(f"设置{item_type_name}时出错：{str(e)}")
+
+class ListGenerator:
+    """列表生成器"""
+
+    @staticmethod
+    def generate_list_string(reminders: List[Dict[str, Any]]) -> str:
+        """
+        生成带连续序号的提醒和任务列表字符串，包含重复情况
+
+        Args:
+            reminders: 提醒和任务列表
+
+        Returns:
+            str: 格式化后的列表字符串
+        """
+        if not reminders:
+            return "当前没有设置任何提醒或任务。"
+
+        all_items_str = []
+        reminders_list = [r for r in reminders if not r.get("is_task", False)]
+        tasks_list = [r for r in reminders if r.get("is_task", False) and not r.get("is_command_task", False)]
+        command_tasks_list = [r for r in reminders if r.get("is_command_task", False)]
+
+        current_index = 1
+        if reminders_list:
+            all_items_str.append("\n提醒列表：")
+            for r in reminders_list:
+                repeat_info = ListGenerator._get_repeat_description(r.get("repeat", "none"))
+                expire_info = ListGenerator._get_expire_description(r.get("expire_datetime"))
+                all_items_str.append(f"{current_index}. {r['text']} (时间: {r['datetime']}) [{repeat_info}]{expire_info}")
+                current_index += 1
+
+        if tasks_list:
+            all_items_str.append("\n任务列表：")
+            for r in tasks_list:
+                repeat_info = ListGenerator._get_repeat_description(r.get("repeat", "none"))
+                expire_info = ListGenerator._get_expire_description(r.get("expire_datetime"))
+                all_items_str.append(f"{current_index}. {r['text']} (时间: {r['datetime']}) [{repeat_info}]{expire_info}")
+                current_index += 1
+
+        if command_tasks_list:
+            all_items_str.append("\n指令任务列表：")
+            for r in command_tasks_list:
+                command_text = r['text']
+                repeat_info = ListGenerator._get_repeat_description(r.get("repeat", "none"))
+                expire_info = ListGenerator._get_expire_description(r.get("expire_datetime"))
+                all_items_str.append(f"{current_index}. {command_text} (时间: {r['datetime']}) [{repeat_info}]{expire_info}")
+                current_index += 1
+        
+        return "\n".join(all_items_str)
+    
+    @staticmethod
+    def _get_repeat_description(repeat_str: str) -> str:
+        """
+        获取重复类型的描述
+        
+        Args:
+            repeat_str: 重复类型字符串
+            
+        Returns:
+            str: 重复类型描述
+        """
+        if not repeat_str or repeat_str == "none":
+            return "一次性"
+        
+        # 处理带节假日类型的重复
+        if "_" in repeat_str:
+            parts = repeat_str.split("_")
+            if len(parts) == 2:
+                repeat_type, holiday_type = parts
+                return RepeatDescriptionGenerator.generate_repeat_description(repeat_type, holiday_type)
+        
+        # 处理普通重复类型
+        return RepeatDescriptionGenerator.generate_repeat_description(repeat_str)
+    
+    @staticmethod
+    def _get_expire_description(expire_datetime: Optional[str]) -> str:
+        """
+        获取过期时间的描述
+        
+        Args:
+            expire_datetime: 过期时间字符串
+            
+        Returns:
+            str: 过期时间描述
+        """
+        if not expire_datetime:
+            return ""
+        
+        return f" ⏰过期: {expire_datetime}"
